@@ -4,54 +4,49 @@
   "singular": true,
   "schema": {
     "type": "object",
+    "required": [
+      "ip"
+    ],
     "properties": {
       "ip": {
         "title": "IP Address",
         "type": "string",
-        "required": true,
         "default": ""
       },
       "name": {
         "title": "Name",
         "type": "string",
-        "required": false,
         "default": "Yamaha AVR"
       },
       "cacheDirectory": {
         "title": "Cache Directory",
         "description": "Default: ~/.homebridge/.yamahaAVR2",
-        "type": "string",
-        "required": false
+        "type": "string"
       },
       "enablePureDirectSwitch": {
         "title": "Enable Pure Direct Switch Device",
         "type": "boolean",
-        "default": false,
-        "required": false
+        "default": false
       },
       "volumeAccessoryEnabled": {
         "title": "Enable Volume Devices",
         "type": "boolean",
-        "default": false,
-        "required": false
+        "default": false
       },
       "zone2Enabled": {
         "title": "Enable Zone 2",
         "type": "boolean",
-        "default": false,
-        "required": false
+        "default": false
       },
       "zone3Enabled": {
         "title": "Enable Zone 3",
         "type": "boolean",
-        "default": false,
-        "required": false
+        "default": false
       },
       "zone4Enabled": {
         "title": "Enable Zone 4",
         "type": "boolean",
-        "default": false,
-        "required": false
+        "default": false
       },
       "pollingInterval": {
         "title": "Polling Interval (seconds)",
@@ -59,8 +54,7 @@
         "type": "integer",
         "default": 10,
         "minimum": 3,
-        "maximum": 300,
-        "required": false
+        "maximum": 300
       },
       "requestTimeout": {
         "title": "Request Timeout (ms)",
@@ -68,8 +62,7 @@
         "type": "integer",
         "default": 4000,
         "minimum": 1000,
-        "maximum": 15000,
-        "required": false
+        "maximum": 15000
       },
       "volumeStep": {
         "title": "Volume Step",
@@ -77,30 +70,26 @@
         "type": "integer",
         "default": 5,
         "minimum": 1,
-        "maximum": 20,
-        "required": false
+        "maximum": 20
       },
       "enableUdpEvents": {
         "title": "Enable UDP Push Events",
         "description": "Subscribe to real-time MusicCast/YXC UDP event updates from the AVR (reduces polling traffic).",
         "type": "boolean",
-        "default": true,
-        "required": false
+        "default": true
       },
       "udpPort": {
         "title": "UDP Event Port",
         "description": "Optional fixed local UDP port for AVR push events (leave empty to choose an available ephemeral port).",
         "type": "integer",
         "minimum": 1024,
-        "maximum": 65535,
-        "required": false
+        "maximum": 65535
       },
       "powerOnOnVolumeChange": {
         "title": "Power On Zone on Volume/Mute Change",
         "description": "Automatically power on the zone and retry if a volume or mute command is guarded while in standby.",
         "type": "boolean",
-        "default": false,
-        "required": false
+        "default": false
       }
     }
   }
