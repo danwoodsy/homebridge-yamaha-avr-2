@@ -1,84 +1,65 @@
-import { Service, PlatformAccessory, CharacteristicValue } from 'homebridge';
-import fetch from 'node-fetch';
+import type { CharacteristicValue, PlatformAccessory, Service } from 'homebridge';
 
-import { YamahaAVRPlatform } from './platform.js';
-import { AccessoryContext, BaseResponse } from './types.js';
-import { getZoneStatus } from './utils/getZoneStatus.js';
+import type { YamahaAVRPlatform } from './platform.js';
+import type { AccessoryContext, ZoneId, ZoneStatus } from './types.js';
+import type { YamahaClient } from './yamahaClient.js';
 
 export class YamahaPureDirectAccessory {
-  private baseApiUrl: AccessoryContext['device']['baseApiUrl'];
-  private service: Service;
+  private readonly service: Service;
 
   constructor(
     private readonly platform: YamahaAVRPlatform,
     private readonly accessory: PlatformAccessory<AccessoryContext>,
+    private readonly client: YamahaClient,
   ) {
-    // set the AVR accessory information
+    const device = this.accessory.context.device;
     this.accessory
       .getService(this.platform.Service.AccessoryInformation)!
       .setCharacteristic(this.platform.Characteristic.Manufacturer, 'Yamaha')
-      .setCharacteristic(this.platform.Characteristic.Model, this.accessory.context.device.modelName)
-      .setCharacteristic(this.platform.Characteristic.SerialNumber, this.accessory.context.device.systemId)
-      .setCharacteristic(
-        this.platform.Characteristic.FirmwareRevision,
-        `${this.accessory.context.device.firmwareVersion}`,
-      );
+      .setCharacteristic(this.platform.Characteristic.Model, device.modelName)
+      .setCharacteristic(this.platform.Characteristic.SerialNumber, device.serialNumber || device.systemId)
+      .setCharacteristic(this.platform.Characteristic.FirmwareRevision, `${device.firmwareVersion}`);
 
-    this.service = this.accessory.addService(this.platform.Service.Switch);
+    this.service =
+      this.accessory.getService(this.platform.Service.Switch) ??
+      this.accessory.addService(this.platform.Service.Switch, this.accessory.displayName);
 
-    this.baseApiUrl = this.accessory.context.device.baseApiUrl;
-    this.init();
-
-    // regularly ping the AVR to keep power/input state syncronised
-    setInterval(this.updateState.bind(this), 5000);
-  }
-
-  async init() {
-    try {
-      await this.createService();
-    } catch (err) {
-      this.platform.log.error(err as string);
-    }
-  }
-
-  async createService() {
     this.service
       .getCharacteristic(this.platform.Characteristic.On)
       .onGet(this.getState.bind(this))
       .onSet(this.setState.bind(this));
-  }
 
-  async updateState() {
-    const zoneStatus = await getZoneStatus(this.platform, this.accessory, 'main');
-
-    if (!zoneStatus) {
-      return;
-    }
-
-    this.service.updateCharacteristic(this.platform.Characteristic.On, zoneStatus.pure_direct);
-  }
-
-  async getState(): Promise<CharacteristicValue> {
-    const zoneStatus = await getZoneStatus(this.platform, this.accessory, 'main');
-
-    if (!zoneStatus) {
-      return false;
-    }
-
-    return zoneStatus.pure_direct;
-  }
-
-  async setState(state: CharacteristicValue) {
-    try {
-      const setPureDirectResponse = await fetch(`${this.baseApiUrl}/${'main'}/setPureDirect?enable=${state}`);
-
-      const responseJson = (await setPureDirectResponse.json()) as BaseResponse;
-
-      if (responseJson.response_code !== 0) {
-        throw new Error('Failed to set pure direct');
+    this.client.on('zoneStatus', (zone: ZoneId, status: ZoneStatus) => {
+      if (zone === 'main') {
+        this.applyZoneStatus(status);
       }
-    } catch (error) {
-      this.platform.log.error((error as Error).message);
+    });
+
+    const cached = this.client.getCachedZoneStatus('main');
+    if (cached) {
+      this.applyZoneStatus(cached);
+    }
+  }
+
+  private applyZoneStatus(status: ZoneStatus): void {
+    this.service.updateCharacteristic(this.platform.Characteristic.On, Boolean(status.pure_direct));
+  }
+
+  private communicationFailure(): Error {
+    return new this.platform.api.hap.HapStatusError(this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+  }
+
+  public getState(): CharacteristicValue {
+    const status = this.client.getCachedZoneStatus('main');
+    return Boolean(status?.pure_direct);
+  }
+
+  public async setState(state: CharacteristicValue): Promise<void> {
+    try {
+      await this.client.setPureDirect(Boolean(state));
+    } catch (err) {
+      this.platform.log.error(`Failed to set pure direct: ${(err as Error).message}`);
+      throw this.communicationFailure();
     }
   }
 }

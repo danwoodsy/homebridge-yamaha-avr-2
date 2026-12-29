@@ -1,3 +1,5 @@
+import type { PlatformConfig } from 'homebridge';
+
 export interface BaseResponse {
   response_code: number;
 }
@@ -21,6 +23,8 @@ export interface DeviceInfo {
   update_data_type: number;
 }
 
+export type ZoneId = 'main' | 'zone2' | 'zone3' | 'zone4';
+
 export interface Features {
   response_code: number;
   system: {
@@ -30,7 +34,7 @@ export interface Features {
 }
 
 export interface FeatureZone {
-  id: Zone['id'];
+  id: ZoneId;
   input_list: Input['id'][];
 }
 
@@ -73,126 +77,130 @@ export interface ZoneStatus {
 }
 
 export interface Zone {
-  id: 'main' | 'zone2' | 'zone3' | 'zone4';
+  id: ZoneId;
   text: string;
 }
+
+export type KnownInputId =
+  | 'cd'
+  | 'tuner'
+  | 'multi_ch'
+  | 'phono'
+  | 'hdmi1'
+  | 'hdmi2'
+  | 'hdmi3'
+  | 'hdmi4'
+  | 'hdmi5'
+  | 'hdmi6'
+  | 'hdmi7'
+  | 'hdmi8'
+  | 'hdmi'
+  | 'av1'
+  | 'av2'
+  | 'av3'
+  | 'av4'
+  | 'av5'
+  | 'av6'
+  | 'av7'
+  | 'v_aux'
+  | 'aux1'
+  | 'aux2'
+  | 'aux'
+  | 'audio1'
+  | 'audio2'
+  | 'audio3'
+  | 'audio4'
+  | 'audio_cd'
+  | 'audio'
+  | 'optical1'
+  | 'optical2'
+  | 'optical'
+  | 'coaxial1'
+  | 'coaxial2'
+  | 'coaxial'
+  | 'digital1'
+  | 'digital2'
+  | 'digital'
+  | 'line1'
+  | 'line2'
+  | 'line3'
+  | 'line_cd'
+  | 'analog'
+  | 'tv'
+  | 'bd_dvd'
+  | 'usb_dac'
+  | 'usb'
+  | 'bluetooth'
+  | 'server'
+  | 'net_radio'
+  | 'rhapsody'
+  | 'napster'
+  | 'pandora'
+  | 'siriusxm'
+  | 'spotify'
+  | 'juke'
+  | 'airplay'
+  | 'radiko'
+  | 'qobuz'
+  | 'mc_link'
+  | 'main_sync'
+  | 'none';
 
 export interface Input {
-  id:
-    | 'cd'
-    | 'tuner'
-    | 'multi_ch'
-    | 'phono'
-    | 'hdmi1'
-    | 'hdmi2'
-    | 'hdmi3'
-    | 'hdmi4'
-    | 'hdmi5'
-    | 'hdmi6'
-    | 'hdmi7'
-    | 'hdmi8'
-    | 'hdmi'
-    | 'av1'
-    | 'av2'
-    | 'av3'
-    | 'av4'
-    | 'av5'
-    | 'av6'
-    | 'av7'
-    | 'v_aux'
-    | 'aux1'
-    | 'aux2'
-    | 'aux'
-    | 'audio1'
-    | 'audio2'
-    | 'audio3'
-    | 'audio4'
-    | 'audio_cd'
-    | 'audio'
-    | 'optical1'
-    | 'optical2'
-    | 'optical'
-    | 'coaxial1'
-    | 'coaxial2'
-    | 'coaxial'
-    | 'digital1'
-    | 'digital2'
-    | 'digital'
-    | 'line1'
-    | 'line2'
-    | 'line3'
-    | 'line_cd'
-    | 'analog'
-    | 'tv'
-    | 'bd_dvd'
-    | 'usb_dac'
-    | 'usb'
-    | 'bluetooth'
-    | 'server'
-    | 'net_radio'
-    | 'rhapsody'
-    | 'napster'
-    | 'pandora'
-    | 'siriusxm'
-    | 'spotify'
-    | 'juke'
-    | 'airplay'
-    | 'radiko'
-    | 'qobuz'
-    | 'mc_link'
-    | 'main_sync'
-    | 'none';
+  id: KnownInputId | (string & {});
   text: string;
 }
 
+export type KnownSoundProgramId =
+  | 'munich_a'
+  | 'munich_b'
+  | 'munich'
+  | 'frankfurt'
+  | 'stuttgart'
+  | 'vienna'
+  | 'amsterdam'
+  | 'usa_a'
+  | 'usa_b /tokyo'
+  | 'freiburg'
+  | 'royaumont'
+  | 'chamber'
+  | 'concert'
+  | 'village_gate'
+  | 'village_vanguard /warehouse_loft'
+  | 'cellar_club'
+  | 'jazz_club'
+  | 'roxy_theatre'
+  | 'bottom_line'
+  | 'arena'
+  | 'sports /action_game'
+  | 'roleplaying_game'
+  | 'game'
+  | 'music_video'
+  | 'music'
+  | 'recital_opera'
+  | 'pavilion /disco'
+  | 'standard'
+  | 'spectacle'
+  | 'sci-fi'
+  | 'adventure'
+  | 'drama'
+  | 'talk_show'
+  | 'tv_program /mono_movie'
+  | 'movie'
+  | 'enhanced'
+  | '2ch_stereo'
+  | '5ch_stereo'
+  | '7ch_stereo'
+  | '9ch_stereo /11ch_stereo'
+  | 'stereo'
+  | 'surr_decoder'
+  | 'my_surround'
+  | 'target'
+  | 'straight'
+  | 'off';
+
 export interface SoundProgram {
-  id:
-    | 'munich_a'
-    | 'munich_b'
-    | 'munich'
-    | 'frankfurt'
-    | 'stuttgart'
-    | 'vienna'
-    | 'amsterdam'
-    | 'usa_a'
-    | 'usa_b /tokyo'
-    | 'freiburg'
-    | 'royaumont'
-    | 'chamber'
-    | 'concert'
-    | 'village_gate'
-    | 'village_vanguard /warehouse_loft'
-    | 'cellar_club'
-    | 'jazz_club'
-    | 'roxy_theatre'
-    | 'bottom_line'
-    | 'arena'
-    | 'sports /action_game'
-    | 'roleplaying_game'
-    | 'game'
-    | 'music_video'
-    | 'music'
-    | 'recital_opera'
-    | 'pavilion /disco'
-    | 'standard'
-    | 'spectacle'
-    | 'sci-fi'
-    | 'adventure'
-    | 'drama'
-    | 'talk_show'
-    | 'tv_program /mono_movie'
-    | 'movie'
-    | 'enhanced'
-    | '2ch_stereo'
-    | '5ch_stereo'
-    | '7ch_stereo'
-    | '9ch_stereo /11ch_stereo'
-    | 'stereo'
-    | 'surr_decoder'
-    | 'my_surround'
-    | 'target'
-    | 'straight'
-    | 'off';
+  id: KnownSoundProgramId | (string & {});
   text: string;
 }
 
@@ -208,9 +216,49 @@ export interface AccessoryContext {
     displayName: string;
     modelName: DeviceInfo['model_name'];
     systemId: DeviceInfo['system_id'];
+    serialNumber: DeviceInfo['serial_number'];
     firmwareVersion: DeviceInfo['system_version'];
+    ip: string;
     baseApiUrl: string;
   };
+}
+
+export interface CachedInputMetadata {
+  ConfiguredName: string;
+  CurrentVisibilityState: number;
+}
+
+export interface YamahaPlatformConfig extends PlatformConfig {
+  ip?: string;
+  name?: string;
+  cacheDirectory?: string;
+  enablePureDirectSwitch?: boolean;
+  volumeAccessoryEnabled?: boolean;
+  zone2Enabled?: boolean;
+  zone3Enabled?: boolean;
+  zone4Enabled?: boolean;
+  pollingInterval?: number;
+  requestTimeout?: number;
+  volumeStep?: number;
+  enableUdpEvents?: boolean;
+  udpPort?: number;
+  powerOnOnVolumeChange?: boolean;
+}
+
+export type YamahaUdpZoneEvent = Partial<ZoneStatus> & {
+  status_updated?: boolean;
+};
+
+export interface YamahaUdpEvent {
+  device_id?: string;
+  system?: {
+    name_text_updated?: boolean;
+    [key: string]: unknown;
+  };
+  main?: YamahaUdpZoneEvent;
+  zone2?: YamahaUdpZoneEvent;
+  zone3?: YamahaUdpZoneEvent;
+  zone4?: YamahaUdpZoneEvent;
 }
 
 export type Cursor = 'up' | 'down' | 'left' | 'right' | 'select' | 'return';

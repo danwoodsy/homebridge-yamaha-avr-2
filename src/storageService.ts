@@ -1,55 +1,98 @@
-import fs from 'fs-extra';
-import path from 'path';
+import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
+import path from 'node:path';
+
+export interface StorageLogger {
+  warn(message: string, ...parameters: unknown[]): void;
+}
 
 export class StorageService {
-  constructor(public baseDirectory: string) {}
+  constructor(
+    public readonly baseDirectory: string,
+    private readonly logger?: StorageLogger,
+  ) {}
+
+  private resolveItemPath(itemName: string): string {
+    const safeName = path.basename(itemName);
+    if (!safeName || safeName === '.' || safeName === '..') {
+      throw new Error(`Invalid cache item name: "${itemName}"`);
+    }
+    return path.resolve(this.baseDirectory, safeName);
+  }
 
   public initSync(): void {
-    return fs.ensureDirSync(this.baseDirectory);
+    fs.mkdirSync(this.baseDirectory, { recursive: true });
+  }
+
+  public async init(): Promise<void> {
+    await fsPromises.mkdir(this.baseDirectory, { recursive: true });
   }
 
   public getItemSync<T>(itemName: string): T | null {
-    const filePath = path.resolve(this.baseDirectory, itemName);
-
-    if (!fs.pathExistsSync(filePath)) {
+    let filePath: string;
+    try {
+      filePath = this.resolveItemPath(itemName);
+    } catch (err) {
+      this.logger?.warn((err as Error).message);
       return null;
     }
 
-    return fs.readJsonSync(filePath);
+    try {
+      const content = fs.readFileSync(filePath, 'utf8');
+      return JSON.parse(content) as T;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') {
+        return null;
+      }
+      this.logger?.warn(`Failed to read cached item "${itemName}": ${(err as Error).message}`);
+      return null;
+    }
   }
 
   public async getItem<T>(itemName: string): Promise<T | null> {
-    const filePath = path.resolve(this.baseDirectory, itemName);
-
-    if (!(await fs.pathExists(filePath))) {
+    let filePath: string;
+    try {
+      filePath = this.resolveItemPath(itemName);
+    } catch (err) {
+      this.logger?.warn((err as Error).message);
       return null;
     }
 
-    return await fs.readJson(filePath);
+    try {
+      const content = await fsPromises.readFile(filePath, 'utf8');
+      return JSON.parse(content) as T;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') {
+        return null;
+      }
+      this.logger?.warn(`Failed to read cached item "${itemName}": ${(err as Error).message}`);
+      return null;
+    }
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  public setItemSync(itemName: string, data: Record<any, any> | Array<any>): void {
-    return fs.writeJsonSync(path.resolve(this.baseDirectory, itemName), data);
+  public setItemSync(itemName: string, data: Record<string, unknown> | unknown[]): void {
+    const filePath = this.resolveItemPath(itemName);
+    fs.mkdirSync(this.baseDirectory, { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify(data), 'utf8');
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  public setItem(itemName: string, data: Record<any, any> | Array<any>): Promise<void> {
-    return fs.writeJson(path.resolve(this.baseDirectory, itemName), data);
-  }
-
-  public copyItem(srcItemName: string, destItemName: string): Promise<void> {
-    return fs.copyFile(path.resolve(this.baseDirectory, srcItemName), path.resolve(this.baseDirectory, destItemName));
-  }
-
-  public copyItemSync(srcItemName: string, destItemName: string): void {
-    return fs.copyFileSync(
-      path.resolve(this.baseDirectory, srcItemName),
-      path.resolve(this.baseDirectory, destItemName),
-    );
+  public async setItem(itemName: string, data: Record<string, unknown> | unknown[]): Promise<void> {
+    const filePath = this.resolveItemPath(itemName);
+    await fsPromises.mkdir(this.baseDirectory, { recursive: true });
+    await fsPromises.writeFile(filePath, JSON.stringify(data), 'utf8');
   }
 
   public removeItemSync(itemName: string): void {
-    return fs.removeSync(path.resolve(this.baseDirectory, itemName));
+    let filePath: string;
+    try {
+      filePath = this.resolveItemPath(itemName);
+    } catch (err) {
+      this.logger?.warn((err as Error).message);
+      return;
+    }
+
+    fs.rmSync(filePath, { force: true });
   }
 }

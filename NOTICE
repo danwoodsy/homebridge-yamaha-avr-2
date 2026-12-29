@@ -1,0 +1,11 @@
+homebridge-yamaha-avr-2
+
+This project is a modified derivative work based on homebridge-yamaha-avr
+(https://github.com/ACDR/homebridge-yamaha-avr), originally authored by
+Aaron Rose (ACDR) and licensed under the Apache License, Version 2.0.
+
+Modifications include modernization for Homebridge v2+ and Node.js 22+,
+zero runtime dependencies, serialized HTTP request handling with timeouts
+and retries, optional Yamaha Extended Control (YXC) UDP event support,
+instant cached HAP characteristic reads, proper cached accessory lifecycle
+management, bug fixes, and automated tests.
