@@ -294,6 +294,29 @@ export class YamahaAVRPlatform implements DynamicPlatformPlugin {
     return accessory;
   }
 
+  private findCachedAccessory(
+    uuid: string,
+    device: AccessoryContext['device'],
+    buildLegacyKey: (ip: string) => string,
+  ): { existing?: PlatformAccessory<AccessoryContext>; legacyIp?: string } {
+    const directMatch = this.cachedAccessories.get(uuid);
+    if (directMatch) {
+      return { existing: directMatch };
+    }
+
+    for (const cached of this.cachedAccessories.values()) {
+      const candidateIp = cached.context?.device?.legacyIp || cached.context?.device?.ip || device.ip;
+      if (!candidateIp) {
+        continue;
+      }
+      if (cached.UUID === this.api.hap.uuid.generate(buildLegacyKey(candidateIp))) {
+        return { existing: cached, legacyIp: candidateIp };
+      }
+    }
+
+    return {};
+  }
+
   private setupVolumeAccessory(
     device: AccessoryContext['device'],
     zone: ZoneId,
@@ -301,18 +324,15 @@ export class YamahaAVRPlatform implements DynamicPlatformPlugin {
   ): { accessory: PlatformAccessory<AccessoryContext>; isNew: boolean } {
     const baseKey = zone === 'main' ? `${device.systemId}_volume` : `${device.systemId}_volume_${zone}`;
     const uuid = this.api.hap.uuid.generate(baseKey);
-    const legacyKey =
-      zone === 'main'
-        ? `${device.systemId}_${device.ip}_volume`
-        : `${device.systemId}_${device.ip}_volume_${zone}`;
-    const legacyUuid = this.api.hap.uuid.generate(legacyKey);
+    const { existing, legacyIp } = this.findCachedAccessory(uuid, device, (ip) =>
+      zone === 'main' ? `${device.systemId}_${ip}_volume` : `${device.systemId}_${ip}_volume_${zone}`,
+    );
 
-    const existing = this.cachedAccessories.get(uuid) ?? this.cachedAccessories.get(legacyUuid);
     const accessory =
       existing ??
       new this.api.platformAccessory<AccessoryContext>(`AVR Vol. ${zone}`, uuid, this.api.hap.Categories.FAN);
 
-    accessory.context = { device };
+    accessory.context = { device: legacyIp ? { ...device, legacyIp } : device };
     new YamahaVolumeAccessory(this, accessory, zone, client);
 
     return { accessory, isNew: !existing };
@@ -323,14 +343,17 @@ export class YamahaAVRPlatform implements DynamicPlatformPlugin {
     client: YamahaClient,
   ): { accessory: PlatformAccessory<AccessoryContext>; isNew: boolean } {
     const uuid = this.api.hap.uuid.generate(`${device.systemId}_pureDirect`);
-    const legacyUuid = this.api.hap.uuid.generate(`${device.systemId}_${device.ip}_pureDirect`);
+    const { existing, legacyIp } = this.findCachedAccessory(
+      uuid,
+      device,
+      (ip) => `${device.systemId}_${ip}_pureDirect`,
+    );
 
-    const existing = this.cachedAccessories.get(uuid) ?? this.cachedAccessories.get(legacyUuid);
     const accessory =
       existing ??
       new this.api.platformAccessory<AccessoryContext>('AVR Pure Direct', uuid, this.api.hap.Categories.SWITCH);
 
-    accessory.context = { device };
+    accessory.context = { device: legacyIp ? { ...device, legacyIp } : device };
     new YamahaPureDirectAccessory(this, accessory, client);
 
     return { accessory, isNew: !existing };

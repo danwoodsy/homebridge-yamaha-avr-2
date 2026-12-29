@@ -219,6 +219,7 @@ export interface AccessoryContext {
     serialNumber: DeviceInfo['serial_number'];
     firmwareVersion: DeviceInfo['system_version'];
     ip: string;
+    legacyIp?: string;
     baseApiUrl: string;
   };
 }

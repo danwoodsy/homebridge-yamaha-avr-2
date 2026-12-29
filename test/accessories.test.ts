@@ -533,4 +533,98 @@ describe('Accessories and Platform', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('keeps legacy IP-based cached volume and Pure Direct accessories even after the receiver IP changes repeatedly', async () => {
+    const server = http.createServer((req, res) => {
+      const url = req.url ?? '';
+      let payload: unknown = { response_code: 0 };
+      if (url.includes('/system/getDeviceInfo')) {
+        payload = SAMPLE_DEVICE_INFO;
+      } else if (url.includes('/system/getFeatures')) {
+        payload = SAMPLE_FEATURES;
+      } else if (url.includes('/system/getNameText')) {
+        payload = SAMPLE_NAME_TEXT;
+      } else if (url.includes('/main/getStatus')) {
+        payload = makeStatus();
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(payload));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Server failed to bind');
+    }
+
+    const oldIp = '10.0.0.13';
+    const newIp = `127.0.0.1:${address.port}`;
+    const mock = createMockApi(tempDir);
+    const config: PlatformConfig = {
+      platform: 'yamaha-avr-2',
+      name: 'Yamaha AVR',
+      ip: newIp,
+      volumeAccessoryEnabled: true,
+      enablePureDirectSwitch: true,
+      enableUdpEvents: false,
+    };
+
+    const platform = new YamahaAVRPlatform(createMockLogger(), config, mock.api);
+
+    // Seed legacy cached accessories created under oldIp before DHCP changed the IP to newIp.
+    const legacyVol = new MockPlatformAccessory('AVR Vol. main', `uuid:${SAMPLE_DEVICE_INFO.system_id}_${oldIp}_volume`);
+    legacyVol.context = {
+      device: {
+        displayName: 'Yamaha AVR',
+        modelName: SAMPLE_DEVICE_INFO.model_name,
+        systemId: SAMPLE_DEVICE_INFO.system_id,
+        serialNumber: SAMPLE_DEVICE_INFO.serial_number,
+        firmwareVersion: SAMPLE_DEVICE_INFO.system_version,
+        ip: oldIp,
+        baseApiUrl: `http://${oldIp}/YamahaExtendedControl/v1`,
+      },
+    };
+    const legacyPd = new MockPlatformAccessory(
+      'AVR Pure Direct',
+      `uuid:${SAMPLE_DEVICE_INFO.system_id}_${oldIp}_pureDirect`,
+    );
+    legacyPd.context = { device: { ...legacyVol.context.device } };
+
+    platform.configureAccessory(legacyVol as unknown as PlatformAccessory);
+    platform.configureAccessory(legacyPd as unknown as PlatformAccessory);
+
+    try {
+      await platform.discoverAVR();
+
+      // Both legacy accessories are reused (updated, not re-registered or unregistered).
+      assert.equal(mock.registered.length, 0);
+      assert.equal(mock.unregistered.length, 0);
+      assert.deepEqual(
+        mock.updated.map((a) => a.UUID).sort(),
+        [legacyPd.UUID, legacyVol.UUID].sort(),
+      );
+      // legacyIp is preserved so a subsequent IP change still finds the same cached accessories.
+      assert.equal(legacyVol.context.device.ip, newIp);
+      assert.equal(legacyVol.context.device.legacyIp, oldIp);
+      assert.equal(legacyPd.context.device.ip, newIp);
+      assert.equal(legacyPd.context.device.legacyIp, oldIp);
+
+      // Simulate a second restart after another IP change using the updated context (now containing legacyIp).
+      const mock2 = createMockApi(tempDir);
+      const platform2 = new YamahaAVRPlatform(createMockLogger(), config, mock2.api);
+      platform2.configureAccessory(legacyVol as unknown as PlatformAccessory);
+      platform2.configureAccessory(legacyPd as unknown as PlatformAccessory);
+      try {
+        await platform2.discoverAVR();
+        assert.equal(mock2.registered.length, 0);
+        assert.equal(mock2.unregistered.length, 0);
+        assert.equal(mock2.updated.length, 2);
+      } finally {
+        platform2.shutdown();
+      }
+    } finally {
+      platform.shutdown();
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });
