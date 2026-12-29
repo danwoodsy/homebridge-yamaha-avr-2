@@ -1,117 +1,133 @@
-import { Service, PlatformAccessory, CharacteristicValue } from 'homebridge';
-import fetch, { Response } from 'node-fetch';
+import path from 'node:path';
+import type { CharacteristicValue, PlatformAccessory, Service } from 'homebridge';
 
-import { YamahaAVRPlatform } from './platform.js';
+import type { YamahaAVRPlatform } from './platform.js';
 import { StorageService } from './storageService.js';
 import {
-  AccessoryContext,
-  BaseResponse,
-  Cursor,
-  Features,
-  Input,
+  type AccessoryContext,
+  type CachedInputMetadata,
+  type Features,
+  type Input,
   MainZoneRemoteCode,
-  NameText,
-  Zone,
-  ZoneStatus,
+  type NameText,
+  Zone2RemoteCode,
+  type ZoneId,
+  type ZoneStatus,
 } from './types.js';
-import { getZoneStatus } from './utils/getZoneStatus.js';
+import { toVolumePercent } from './utils/volume.js';
+import type { YamahaClient } from './yamahaClient.js';
 
-interface CachedServiceData {
-  Identifier: number;
-  CurrentVisibilityState: number;
-  ConfiguredName: string;
+function formatFallbackInputName(id: string): string {
+  return id.replaceAll('_', ' ').toUpperCase();
 }
 
 export class YamahaAVRAccessory {
-  private baseApiUrl: AccessoryContext['device']['baseApiUrl'];
-  private cacheDirectory: string;
-  private service: Service;
-  private inputServices: Service[] = [];
-  private storageService: StorageService;
-
-  private state: {
-    isPlaying: boolean; // TODO: Investigaste a better way of tracking "playing" state
-    inputs: Input[];
-    connectionError: boolean;
-  } = {
-    isPlaying: true,
-    inputs: [],
-    connectionError: false,
-  };
+  private readonly cacheDirectory: string;
+  private readonly storageService: StorageService;
+  private readonly service: Service;
+  private speakerService: Service | null = null;
+  private readonly inputServices: Service[] = [];
+  private readonly inputMetadata = new Map<string, CachedInputMetadata>();
+  private inputs: Input[] = [];
+  private isPlaying = true;
 
   constructor(
     private readonly platform: YamahaAVRPlatform,
     private readonly accessory: PlatformAccessory<AccessoryContext>,
-    private readonly zone: Zone['id'],
+    private readonly zone: ZoneId,
+    private readonly client: YamahaClient,
+    private readonly features: Features,
+    private readonly nameText: NameText,
+    private readonly volumeStep: number = 5,
   ) {
     this.cacheDirectory = this.platform.config.cacheDirectory
-      ? `${this.platform.config.cacheDirectory}/${this.zone}`.replace('//', '/')
-      : this.platform.api.user.storagePath() + '/.yamahaAVR/' + this.zone;
-    this.storageService = new StorageService(this.cacheDirectory);
-    this.storageService.initSync();
+      ? path.join(this.platform.config.cacheDirectory, this.zone)
+      : path.join(this.platform.api.user.storagePath(), '.yamahaAVR2', this.zone);
+    this.storageService = new StorageService(this.cacheDirectory, this.platform.log);
 
     this.platform.log.debug('cache directory', this.cacheDirectory);
 
-    // set the AVR accessory information
+    const device = this.accessory.context.device;
     this.accessory
       .getService(this.platform.Service.AccessoryInformation)!
       .setCharacteristic(this.platform.Characteristic.Manufacturer, 'Yamaha')
-      .setCharacteristic(this.platform.Characteristic.Model, this.accessory.context.device.modelName)
-      .setCharacteristic(this.platform.Characteristic.SerialNumber, this.accessory.context.device.systemId)
-      .setCharacteristic(
-        this.platform.Characteristic.FirmwareRevision,
-        `${this.accessory.context.device.firmwareVersion}`,
-      );
+      .setCharacteristic(this.platform.Characteristic.Model, device.modelName)
+      .setCharacteristic(this.platform.Characteristic.SerialNumber, device.serialNumber || device.systemId)
+      .setCharacteristic(this.platform.Characteristic.FirmwareRevision, `${device.firmwareVersion}`);
 
-    this.service = this.accessory.addService(this.platform.Service.Television);
-
-    this.baseApiUrl = this.accessory.context.device.baseApiUrl;
-    this.init();
-
-    // regularly ping the AVR to keep power/input state syncronised
-    setInterval(this.updateAVRState.bind(this), 5000);
+    this.service =
+      this.accessory.getService(this.platform.Service.Television) ??
+      this.accessory.addService(this.platform.Service.Television);
   }
 
-  async init() {
+  public async init(): Promise<void> {
     try {
-      await this.updateInputSources();
-      await this.createTVService();
-      await this.createTVSpeakerService();
-      await this.createInputSourceServices();
+      await this.storageService.init();
     } catch (err) {
-      this.platform.log.error(err as string);
+      this.platform.log.warn(
+        `Could not initialize cache directory "${this.cacheDirectory}": ${(err as Error).message}`,
+      );
+    }
+
+    this.buildInputList();
+    this.createTVService();
+    this.createTVSpeakerService();
+    await this.createInputSourceServices();
+
+    this.client.on('zoneStatus', (zone: ZoneId, status: ZoneStatus) => {
+      if (zone === this.zone) {
+        this.applyZoneStatus(status);
+      }
+    });
+
+    const cached = this.client.getCachedZoneStatus(this.zone);
+    if (cached) {
+      this.applyZoneStatus(cached);
     }
   }
 
-  async createTVService() {
-    // Set Television Service Name & Discovery Mode
+  private buildInputList(): void {
+    const zoneFeature = this.features.zone.find((z) => z.id === this.zone);
+    const zoneInputIds = zoneFeature?.input_list ?? [];
+    const nameMap = new Map<string, string>(this.nameText.input_list.map((input) => [input.id, input.text]));
+
+    this.inputs = zoneInputIds.map((id) => ({
+      id,
+      text: nameMap.get(id) || formatFallbackInputName(id),
+    }));
+  }
+
+  private createTVService(): void {
+    const displayName =
+      this.zone === 'main'
+        ? this.accessory.context.device.displayName
+        : `${this.accessory.context.device.displayName} ${this.zone}`;
+
     this.service
-      .setCharacteristic(this.platform.Characteristic.ConfiguredName, this.accessory.context.device.displayName)
+      .setCharacteristic(this.platform.Characteristic.Name, displayName)
+      .setCharacteristic(this.platform.Characteristic.ConfiguredName, displayName)
       .setCharacteristic(
         this.platform.Characteristic.SleepDiscoveryMode,
         this.platform.Characteristic.SleepDiscoveryMode.ALWAYS_DISCOVERABLE,
       );
 
-    // Power State Get/Set
     this.service
       .getCharacteristic(this.platform.Characteristic.Active)
-      .onSet(this.setPowerState.bind(this))
-      .onGet(this.getPowerState.bind(this));
+      .onGet(this.getPowerState.bind(this))
+      .onSet(this.setPowerState.bind(this));
 
-    // Input Source Get/Set
     this.service
       .getCharacteristic(this.platform.Characteristic.ActiveIdentifier)
-      .onSet(this.setInputState.bind(this))
-      .onGet(this.getInputState.bind(this));
+      .onGet(this.getInputState.bind(this))
+      .onSet(this.setInputState.bind(this));
 
-    // Remote Key Set
     this.service.getCharacteristic(this.platform.Characteristic.RemoteKey).onSet(this.setRemoteKey.bind(this));
-
-    return;
   }
 
-  async createTVSpeakerService() {
-    const speakerService = this.accessory.addService(this.platform.Service.TelevisionSpeaker);
+  private createTVSpeakerService(): void {
+    const speakerService =
+      this.accessory.getService(this.platform.Service.TelevisionSpeaker) ??
+      this.accessory.addService(this.platform.Service.TelevisionSpeaker);
 
     speakerService
       .setCharacteristic(this.platform.Characteristic.Active, this.platform.Characteristic.Active.ACTIVE)
@@ -120,417 +136,357 @@ export class YamahaAVRAccessory {
         this.platform.Characteristic.VolumeControlType.ABSOLUTE,
       );
 
-    // handle volume control
-    speakerService.getCharacteristic(this.platform.Characteristic.VolumeSelector).onSet(this.setVolume.bind(this));
+    speakerService
+      .getCharacteristic(this.platform.Characteristic.Mute)
+      .onGet(this.getMuteState.bind(this))
+      .onSet(this.setMuteState.bind(this));
 
-    return;
+    speakerService
+      .getCharacteristic(this.platform.Characteristic.Volume)
+      .onGet(this.getVolumeState.bind(this))
+      .onSet(this.setVolumeLevel.bind(this));
+
+    speakerService
+      .getCharacteristic(this.platform.Characteristic.VolumeSelector)
+      .onSet(this.setVolumeSelector.bind(this));
+
+    this.service.addLinkedService(speakerService);
+    this.speakerService = speakerService;
   }
 
-  async createInputSourceServices() {
-    this.state.inputs.forEach(async (input, i) => {
-      const cachedService = await this.storageService.getItem<CachedServiceData>(input.id);
+  private async createInputSourceServices(): Promise<void> {
+    const { Characteristic, Service } = this.platform;
+
+    for (let i = 0; i < this.inputs.length; i++) {
+      const input = this.inputs[i];
+      const cached = await this.storageService.getItem<CachedInputMetadata>(input.id);
+
+      const configuredName = cached?.ConfiguredName || input.text;
+      const visibility =
+        cached?.CurrentVisibilityState === Characteristic.CurrentVisibilityState.HIDDEN
+          ? Characteristic.CurrentVisibilityState.HIDDEN
+          : Characteristic.CurrentVisibilityState.SHOWN;
+
+      this.inputMetadata.set(input.id, {
+        ConfiguredName: configuredName,
+        CurrentVisibilityState: visibility,
+      });
+
+      const { inputSourceType, inputDeviceType } = this.getInputTypes(input.id);
 
       try {
-        const inputService = this.accessory.addService(this.platform.Service.InputSource, input.text, input.id);
+        const inputService =
+          this.accessory.getServiceById(Service.InputSource, input.id) ??
+          this.accessory.addService(Service.InputSource, input.text, input.id);
 
         inputService
-          .setCharacteristic(this.platform.Characteristic.Identifier, i)
-          .setCharacteristic(this.platform.Characteristic.Name, input.text)
-          .setCharacteristic(this.platform.Characteristic.ConfiguredName, cachedService?.ConfiguredName || input.text)
-          .setCharacteristic(
-            this.platform.Characteristic.IsConfigured,
-            this.platform.Characteristic.IsConfigured.CONFIGURED,
-          )
-          .setCharacteristic(
-            this.platform.Characteristic.CurrentVisibilityState,
-            this.platform.Characteristic.CurrentVisibilityState.SHOWN,
-          )
-          .setCharacteristic(
-            this.platform.Characteristic.InputSourceType,
-            this.platform.Characteristic.InputSourceType.APPLICATION,
-          )
-          .setCharacteristic(
-            this.platform.Characteristic.InputDeviceType,
-            this.platform.Characteristic.InputDeviceType.TV,
-          );
+          .setCharacteristic(Characteristic.Identifier, i)
+          .setCharacteristic(Characteristic.Name, input.text)
+          .setCharacteristic(Characteristic.ConfiguredName, configuredName)
+          .setCharacteristic(Characteristic.IsConfigured, Characteristic.IsConfigured.CONFIGURED)
+          .setCharacteristic(Characteristic.CurrentVisibilityState, visibility)
+          .setCharacteristic(Characteristic.TargetVisibilityState, visibility)
+          .setCharacteristic(Characteristic.InputSourceType, inputSourceType)
+          .setCharacteristic(Characteristic.InputDeviceType, inputDeviceType);
 
-        // Update input name cache
         inputService
-          .getCharacteristic(this.platform.Characteristic.ConfiguredName)
-          .onGet(async (): Promise<CharacteristicValue> => {
-            const cachedServiceGet = await this.storageService.getItem<CachedServiceData>(input.id);
-            return cachedServiceGet?.ConfiguredName || input.text;
+          .getCharacteristic(Characteristic.ConfiguredName)
+          .onGet((): CharacteristicValue => {
+            return this.inputMetadata.get(input.id)?.ConfiguredName || input.text;
           })
           .onSet((name: CharacteristicValue) => {
-            const currentConfiguredName = inputService.getCharacteristic(
-              this.platform.Characteristic.ConfiguredName,
-            ).value;
-
-            if (name === currentConfiguredName) {
+            const nextName = String(name || input.text);
+            const current = this.inputMetadata.get(input.id);
+            if (current?.ConfiguredName === nextName) {
               return;
             }
 
-            this.platform.log.debug(`Set input (${input.id}) name to ${name} `);
-
-            const configuredName = name || input.text;
-
-            inputService.updateCharacteristic(this.platform.Characteristic.ConfiguredName, configuredName);
-
-            this.storageService.setItemSync(input.id, {
-              ConfiguredName: configuredName,
-              CurrentVisibilityState: inputService.getCharacteristic(
-                this.platform.Characteristic.CurrentVisibilityState,
-              ).value,
-            });
+            this.platform.log.debug(`Set input (${input.id}) name to ${nextName}`);
+            const updated: CachedInputMetadata = {
+              ConfiguredName: nextName,
+              CurrentVisibilityState: current?.CurrentVisibilityState ?? Characteristic.CurrentVisibilityState.SHOWN,
+            };
+            this.inputMetadata.set(input.id, updated);
+            inputService.updateCharacteristic(Characteristic.ConfiguredName, nextName);
+            void this.persistInputMetadata(input.id, updated);
           });
 
-        // Update input visibility cache
         inputService
-          .getCharacteristic(this.platform.Characteristic.TargetVisibilityState)
-          .onGet(async (): Promise<CharacteristicValue> => {
-            const cachedServiceGet = await this.storageService.getItem<CachedServiceData>(input.id);
-            return cachedServiceGet?.CurrentVisibilityState || 0;
+          .getCharacteristic(Characteristic.TargetVisibilityState)
+          .onGet((): CharacteristicValue => {
+            return (
+              this.inputMetadata.get(input.id)?.CurrentVisibilityState ?? Characteristic.CurrentVisibilityState.SHOWN
+            );
           })
           .onSet((targetVisibilityState: CharacteristicValue) => {
-            const currentVisbility = inputService.getCharacteristic(
-              this.platform.Characteristic.CurrentVisibilityState,
-            ).value;
-
-            if (targetVisibilityState === currentVisbility) {
+            const nextVisibility =
+              targetVisibilityState === Characteristic.TargetVisibilityState.HIDDEN
+                ? Characteristic.CurrentVisibilityState.HIDDEN
+                : Characteristic.CurrentVisibilityState.SHOWN;
+            const current = this.inputMetadata.get(input.id);
+            if (current?.CurrentVisibilityState === nextVisibility) {
               return;
             }
 
-            const isHidden = targetVisibilityState === this.platform.Characteristic.TargetVisibilityState.HIDDEN;
-
-            this.platform.log.debug(`Set input (${input.id}) visibility state to ${isHidden ? 'HIDDEN' : 'SHOWN'} `);
-
-            inputService.updateCharacteristic(
-              this.platform.Characteristic.CurrentVisibilityState,
-              targetVisibilityState,
+            this.platform.log.debug(
+              `Set input (${input.id}) visibility state to ${nextVisibility === Characteristic.CurrentVisibilityState.HIDDEN ? 'HIDDEN' : 'SHOWN'}`,
             );
-
-            this.storageService.setItemSync(input.id, {
-              ConfiguredName:
-                inputService.getCharacteristic(this.platform.Characteristic.ConfiguredName).value || input.text,
-              CurrentVisibilityState: targetVisibilityState,
-            });
+            const updated: CachedInputMetadata = {
+              ConfiguredName: current?.ConfiguredName || input.text,
+              CurrentVisibilityState: nextVisibility,
+            };
+            this.inputMetadata.set(input.id, updated);
+            inputService.updateCharacteristic(Characteristic.CurrentVisibilityState, nextVisibility);
+            void this.persistInputMetadata(input.id, updated);
           });
 
-        inputService.getCharacteristic(this.platform.Characteristic.Name).onGet((): CharacteristicValue => input.text);
-
-        if (cachedService) {
-          if (this.platform.Characteristic.CurrentVisibilityState.SHOWN !== cachedService.CurrentVisibilityState) {
-            this.platform.log.debug(`Restoring input ${input.id} visibility state from cache`);
-
-            inputService.setCharacteristic(
-              this.platform.Characteristic.CurrentVisibilityState,
-              cachedService.CurrentVisibilityState,
-            );
-          }
-
-          if (input.text !== cachedService.ConfiguredName && cachedService.ConfiguredName !== '') {
-            this.platform.log.debug(`Restoring input ${input.id} configured name from cache`);
-            inputService.setCharacteristic(this.platform.Characteristic.ConfiguredName, cachedService.ConfiguredName);
-          }
-        }
+        inputService.getCharacteristic(Characteristic.Name).onGet((): CharacteristicValue => input.text);
 
         this.service.addLinkedService(inputService);
         this.inputServices.push(inputService);
 
-        try {
-          // Cache Data
-          const name = inputService.getCharacteristic(this.platform.Characteristic.ConfiguredName).value || input.text;
-          const visibility = inputService.getCharacteristic(this.platform.Characteristic.CurrentVisibilityState).value;
-
-          if (cachedService?.ConfiguredName === name && cachedService.CurrentVisibilityState === visibility) {
-            return;
-          }
-
-          this.platform.log.debug(
-            `Cache input (${input.id}). Name: "${name}", Visibility: "${visibility ? 'HIDDEN' : 'SHOWN'}" `,
-          );
-
-          this.storageService.setItemSync(input.id, {
-            ConfiguredName: name,
+        if (!cached || cached.ConfiguredName !== configuredName || cached.CurrentVisibilityState !== visibility) {
+          await this.persistInputMetadata(input.id, {
+            ConfiguredName: configuredName,
             CurrentVisibilityState: visibility,
           });
-
-          if (this.inputServices.length === this.state.inputs.length) {
-            return;
-          }
-        } catch (err) {
-          this.platform.log.error(
-            `
-            Could not write to cache.
-            Please check your Homebridge instance has permission to write to
-            "${this.cacheDirectory}"
-            or set a different cache directory using the "cacheDirectory" config property.
-          `,
-          );
         }
       } catch (err) {
-        this.platform.log.error(`
-          Failed to add input service ${input.id}:
-          ${err}
-        `);
+        this.platform.log.error(`Failed to add input service ${input.id}: ${(err as Error).message}`);
       }
-    });
-  }
-
-  async updateInputSources() {
-    try {
-      const featuresResponse = await fetch(`${this.baseApiUrl}/system/getFeatures`);
-      const features = (await featuresResponse.json()) as Features;
-      const zoneInputs = features.zone.find((zone) => zone.id === this.zone)?.input_list;
-
-      if (!zoneInputs) {
-        throw new Error();
-      }
-
-      const getNameTextResponse = await fetch(`${this.baseApiUrl}/system/getNameText`);
-      const nameText = (await getNameTextResponse.json()) as NameText;
-
-      this.state.inputs = nameText.input_list.filter((input) => zoneInputs.includes(input.id));
-    } catch {
-      this.platform.log.error(`
-      Failed to get available inputs from ${this.platform.config.name}.
-      Please verify the AVR is connected and accessible at ${this.platform.config.ip}
-    `);
     }
   }
 
-  async updateAVRState() {
+  private getInputTypes(inputId: string): { inputSourceType: number; inputDeviceType: number } {
+    const { InputSourceType, InputDeviceType } = this.platform.Characteristic;
+    if (inputId.startsWith('hdmi')) {
+      return { inputSourceType: InputSourceType.HDMI, inputDeviceType: InputDeviceType.PLAYBACK };
+    }
+    if (inputId === 'tuner') {
+      return { inputSourceType: InputSourceType.TUNER, inputDeviceType: InputDeviceType.TUNER };
+    }
+    if (inputId === 'airplay') {
+      return { inputSourceType: InputSourceType.AIRPLAY, inputDeviceType: InputDeviceType.AUDIO_SYSTEM };
+    }
+    if (inputId.startsWith('usb')) {
+      return { inputSourceType: InputSourceType.USB, inputDeviceType: InputDeviceType.PLAYBACK };
+    }
+    if (inputId.startsWith('optical') || inputId.startsWith('coaxial') || inputId.startsWith('digital')) {
+      return { inputSourceType: InputSourceType.OTHER, inputDeviceType: InputDeviceType.AUDIO_SYSTEM };
+    }
+    if (inputId === 'tv') {
+      return { inputSourceType: InputSourceType.HDMI, inputDeviceType: InputDeviceType.TV };
+    }
+    return { inputSourceType: InputSourceType.APPLICATION, inputDeviceType: InputDeviceType.AUDIO_SYSTEM };
+  }
+
+  private async persistInputMetadata(inputId: string, metadata: CachedInputMetadata): Promise<void> {
     try {
-      const zoneStatus = await getZoneStatus(this.platform, this.accessory, this.zone);
-
-      if (!zoneStatus) {
-        throw new Error();
-      }
-
-      this.platform.log.debug(`AVR PING`, { power: zoneStatus.power, input: zoneStatus.input });
-
-      this.service.updateCharacteristic(this.platform.Characteristic.Active, zoneStatus.power === 'on');
-
-      this.service.updateCharacteristic(
-        this.platform.Characteristic.ActiveIdentifier,
-        this.state.inputs.findIndex((input) => input.id === zoneStatus.input),
+      await this.storageService.setItem(inputId, {
+        ConfiguredName: metadata.ConfiguredName,
+        CurrentVisibilityState: metadata.CurrentVisibilityState,
+      });
+    } catch (err) {
+      this.platform.log.error(
+        `Could not write input cache for "${inputId}" in "${this.cacheDirectory}": ${(err as Error).message}`,
       );
-
-      if (this.state.connectionError) {
-        this.state.connectionError = false;
-        this.platform.log.info(`Communication with Yamaha AVR at ${this.platform.config.ip} restored`);
-      }
-    } catch (error) {
-      if (this.state.connectionError) {
-        return;
-      }
-
-      this.state.connectionError = true;
-      this.platform.log.error(`
-        Cannot communicate with Yamaha AVR at ${this.platform.config.ip}.
-        Connection will be restored automatically when the AVR begins responding.
-      `);
     }
   }
 
-  async getPowerState(): Promise<CharacteristicValue> {
-    const zoneStatus = await getZoneStatus(this.platform, this.accessory, this.zone);
+  private applyZoneStatus(status: ZoneStatus): void {
+    const { Characteristic } = this.platform;
+    const activeValue = status.power === 'on' ? Characteristic.Active.ACTIVE : Characteristic.Active.INACTIVE;
+    this.service.updateCharacteristic(Characteristic.Active, activeValue);
 
-    if (!zoneStatus) {
-      return false;
+    const inputIndex = this.inputs.findIndex((input) => input.id === status.input);
+    if (inputIndex >= 0) {
+      this.service.updateCharacteristic(Characteristic.ActiveIdentifier, inputIndex);
     }
 
-    return zoneStatus.power === 'on';
+    if (this.speakerService) {
+      this.speakerService.updateCharacteristic(Characteristic.Mute, Boolean(status.mute));
+      this.speakerService.updateCharacteristic(
+        Characteristic.Volume,
+        toVolumePercent(status.volume, status.max_volume),
+      );
+    }
   }
 
-  async setPowerState(state: CharacteristicValue) {
+  private communicationFailure(): Error {
+    return new this.platform.api.hap.HapStatusError(this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+  }
+
+  public getPowerState(): CharacteristicValue {
+    const status = this.client.getCachedZoneStatus(this.zone);
+    return status?.power === 'on'
+      ? this.platform.Characteristic.Active.ACTIVE
+      : this.platform.Characteristic.Active.INACTIVE;
+  }
+
+  public async setPowerState(state: CharacteristicValue): Promise<void> {
     try {
-      let setPowerResponse: Response;
-
-      if (state) {
-        setPowerResponse = await fetch(`${this.baseApiUrl}/${this.zone}/setPower?power=on`);
-      } else {
-        setPowerResponse = await fetch(`${this.baseApiUrl}/${this.zone}/setPower?power=standby`);
-      }
-
-      const responseJson = (await setPowerResponse.json()) as BaseResponse;
-
-      if (responseJson.response_code !== 0) {
-        throw new Error('Failed to set zone power');
-      }
-    } catch (error) {
-      this.platform.log.error((error as Error).message);
+      const powerOn = state === this.platform.Characteristic.Active.ACTIVE || state === true;
+      await this.client.setPower(this.zone, powerOn);
+    } catch (err) {
+      this.platform.log.error(`Failed to set ${this.zone} power: ${(err as Error).message}`);
+      throw this.communicationFailure();
     }
   }
 
-  async setRemoteKey(remoteKey: CharacteristicValue) {
-    try {
-      const sendRemoteCode = async (remoteKey: MainZoneRemoteCode) => {
-        const sendIrCodeResponse = await fetch(`${this.baseApiUrl}/system/sendIrCode?code=${remoteKey}`);
-        const responseJson = (await sendIrCodeResponse.json()) as BaseResponse;
-
-        if (responseJson.response_code !== 0) {
-          throw new Error('Failed to send ir code');
-        }
-      };
-
-      const controlCursor = async (cursor: Cursor) => {
-        const controlCursorResponse = await fetch(`${this.baseApiUrl}/${this.zone}/controlCursor?cursor=${cursor}`);
-        const responseJson = (await controlCursorResponse.json()) as BaseResponse;
-        if (responseJson.response_code !== 0) {
-          throw new Error('Failed to control cursor');
-        }
-      };
-
-      switch (remoteKey) {
-        case this.platform.Characteristic.RemoteKey.REWIND:
-          this.platform.log.info('set Remote Key Pressed: REWIND');
-          sendRemoteCode(MainZoneRemoteCode.SEARCH_BACK);
-          break;
-
-        case this.platform.Characteristic.RemoteKey.FAST_FORWARD:
-          this.platform.log.info('set Remote Key Pressed: FAST_FORWARD');
-          sendRemoteCode(MainZoneRemoteCode.SEARCH_FWD);
-          break;
-
-        case this.platform.Characteristic.RemoteKey.NEXT_TRACK:
-          this.platform.log.info('set Remote Key Pressed: NEXT_TRACK');
-          sendRemoteCode(MainZoneRemoteCode.SKIP_FWD);
-          break;
-
-        case this.platform.Characteristic.RemoteKey.PREVIOUS_TRACK:
-          this.platform.log.info('set Remote Key Pressed: PREVIOUS_TRACK');
-          sendRemoteCode(MainZoneRemoteCode.SKIP_BACK);
-          break;
-
-        case this.platform.Characteristic.RemoteKey.ARROW_UP:
-          this.platform.log.info('set Remote Key Pressed: ARROW_UP');
-          controlCursor('up');
-          break;
-
-        case this.platform.Characteristic.RemoteKey.ARROW_DOWN:
-          this.platform.log.info('set Remote Key Pressed: ARROW_DOWN');
-          controlCursor('down');
-          break;
-
-        case this.platform.Characteristic.RemoteKey.ARROW_LEFT:
-          this.platform.log.info('set Remote Key Pressed: ARROW_LEFT');
-          controlCursor('left');
-          break;
-
-        case this.platform.Characteristic.RemoteKey.ARROW_RIGHT:
-          this.platform.log.info('set Remote Key Pressed: ARROW_RIGHT');
-          controlCursor('right');
-          break;
-
-        case this.platform.Characteristic.RemoteKey.SELECT:
-          this.platform.log.info('set Remote Key Pressed: SELECT');
-          controlCursor('select');
-          break;
-
-        case this.platform.Characteristic.RemoteKey.BACK:
-          this.platform.log.info('set Remote Key Pressed: BACK');
-          controlCursor('return');
-          break;
-
-        case this.platform.Characteristic.RemoteKey.EXIT:
-          this.platform.log.info('set Remote Key Pressed: EXIT');
-          sendRemoteCode(MainZoneRemoteCode.TOP_MENU);
-          break;
-
-        case this.platform.Characteristic.RemoteKey.PLAY_PAUSE:
-          this.platform.log.info('set Remote Key Pressed: PLAY_PAUSE');
-          if (this.state.isPlaying) {
-            sendRemoteCode(MainZoneRemoteCode.PAUSE);
-          } else {
-            sendRemoteCode(MainZoneRemoteCode.PLAY);
-          }
-
-          this.state.isPlaying = !this.state.isPlaying;
-
-          break;
-
-        case this.platform.Characteristic.RemoteKey.INFORMATION:
-          this.platform.log.info('set Remote Key Pressed: INFORMATION');
-          // We'll use the info button to flick through inputs
-          sendRemoteCode(MainZoneRemoteCode.INPUT_FWD);
-          break;
-
-        default:
-          this.platform.log.info('unhandled Remote Key Pressed');
-          break;
-      }
-    } catch (error) {
-      this.platform.log.error((error as Error).message);
-    }
-  }
-
-  async setVolume(direction: CharacteristicValue) {
-    try {
-      const zoneStatusResponse = await fetch(`${this.baseApiUrl}/${this.zone}/getStatus`);
-      const zoneStatus = (await zoneStatusResponse.json()) as ZoneStatus;
-
-      if (zoneStatus.response_code !== 0) {
-        throw new Error('Failed to set zone volume');
-      }
-
-      const currentVolume = zoneStatus.volume;
-      const volumeStep = 5;
-
-      let setVolumeResponse: Response;
-
-      if (direction === 0) {
-        this.platform.log.info('Volume Up', currentVolume + volumeStep);
-        setVolumeResponse = await fetch(
-          `${this.baseApiUrl}/${this.zone}/setVolume?power=${currentVolume + volumeStep}`,
-        );
-      } else {
-        this.platform.log.info('Volume Down', currentVolume - volumeStep);
-        setVolumeResponse = await fetch(
-          `${this.baseApiUrl}/${this.zone}/setVolume?power=${currentVolume - volumeStep}`,
-        );
-      }
-
-      const responseJson = (await setVolumeResponse.json()) as BaseResponse;
-
-      if (responseJson.response_code !== 0) {
-        throw new Error('Failed to set zone volume');
-      }
-    } catch (error) {
-      this.platform.log.error((error as Error).message);
-    }
-  }
-
-  async getInputState(): Promise<CharacteristicValue> {
-    const zoneStatus = await getZoneStatus(this.platform, this.accessory, this.zone);
-
-    if (!zoneStatus) {
+  public getInputState(): CharacteristicValue {
+    const status = this.client.getCachedZoneStatus(this.zone);
+    if (!status) {
       return 0;
     }
 
-    this.platform.log.info(`Current ${this.zone} input: ${zoneStatus.input}`);
-
-    return this.state.inputs.findIndex((input) => input.id === zoneStatus.input);
+    this.platform.log.debug(`Current ${this.zone} input: ${status.input}`);
+    const idx = this.inputs.findIndex((input) => input.id === status.input);
+    return idx >= 0 ? idx : 0;
   }
 
-  async setInputState(inputIndex: CharacteristicValue) {
+  public async setInputState(inputIndex: CharacteristicValue): Promise<void> {
+    if (
+      typeof inputIndex !== 'number' ||
+      !Number.isInteger(inputIndex) ||
+      inputIndex < 0 ||
+      inputIndex >= this.inputs.length
+    ) {
+      this.platform.log.warn(`Ignoring invalid input index for ${this.zone}: ${String(inputIndex)}`);
+      return;
+    }
+
+    const input = this.inputs[inputIndex];
     try {
-      if (typeof inputIndex !== 'number') {
-        return;
+      await this.client.setInput(this.zone, input.id);
+      this.platform.log.debug(`Set ${this.zone} input: ${input.id}`);
+    } catch (err) {
+      this.platform.log.error(`Failed to set ${this.zone} input to ${input.id}: ${(err as Error).message}`);
+      throw this.communicationFailure();
+    }
+  }
+
+  public getMuteState(): CharacteristicValue {
+    const status = this.client.getCachedZoneStatus(this.zone);
+    return Boolean(status?.mute);
+  }
+
+  public async setMuteState(state: CharacteristicValue): Promise<void> {
+    try {
+      await this.client.setMute(this.zone, Boolean(state));
+    } catch (err) {
+      this.platform.log.error(`Failed to set ${this.zone} mute: ${(err as Error).message}`);
+      throw this.communicationFailure();
+    }
+  }
+
+  public getVolumeState(): CharacteristicValue {
+    const status = this.client.getCachedZoneStatus(this.zone);
+    return toVolumePercent(status?.volume, status?.max_volume);
+  }
+
+  public async setVolumeLevel(state: CharacteristicValue): Promise<void> {
+    try {
+      await this.client.setVolumePercent(this.zone, Number(state));
+    } catch (err) {
+      this.platform.log.error(`Failed to set ${this.zone} volume: ${(err as Error).message}`);
+      throw this.communicationFailure();
+    }
+  }
+
+  public async setVolumeSelector(direction: CharacteristicValue): Promise<void> {
+    const stepDir = direction === this.platform.Characteristic.VolumeSelector.INCREMENT ? 'up' : 'down';
+    try {
+      await this.client.stepVolume(this.zone, stepDir, this.volumeStep);
+    } catch (err) {
+      this.platform.log.error(`Failed to step ${this.zone} volume ${stepDir}: ${(err as Error).message}`);
+      throw this.communicationFailure();
+    }
+  }
+
+  public async setRemoteKey(remoteKey: CharacteristicValue): Promise<void> {
+    const { RemoteKey } = this.platform.Characteristic;
+    const isZone2 = this.zone === 'zone2';
+    const remoteCodes = isZone2 ? Zone2RemoteCode : MainZoneRemoteCode;
+
+    try {
+      switch (remoteKey) {
+        case RemoteKey.REWIND:
+          this.platform.log.debug('Remote Key Pressed: REWIND');
+          await this.client.sendIrCode(remoteCodes.SEARCH_BACK);
+          break;
+
+        case RemoteKey.FAST_FORWARD:
+          this.platform.log.debug('Remote Key Pressed: FAST_FORWARD');
+          await this.client.sendIrCode(remoteCodes.SEARCH_FWD);
+          break;
+
+        case RemoteKey.NEXT_TRACK:
+          this.platform.log.debug('Remote Key Pressed: NEXT_TRACK');
+          await this.client.sendIrCode(remoteCodes.SKIP_FWD);
+          break;
+
+        case RemoteKey.PREVIOUS_TRACK:
+          this.platform.log.debug('Remote Key Pressed: PREVIOUS_TRACK');
+          await this.client.sendIrCode(remoteCodes.SKIP_BACK);
+          break;
+
+        case RemoteKey.ARROW_UP:
+          this.platform.log.debug('Remote Key Pressed: ARROW_UP');
+          await this.client.controlCursor(this.zone, 'up');
+          break;
+
+        case RemoteKey.ARROW_DOWN:
+          this.platform.log.debug('Remote Key Pressed: ARROW_DOWN');
+          await this.client.controlCursor(this.zone, 'down');
+          break;
+
+        case RemoteKey.ARROW_LEFT:
+          this.platform.log.debug('Remote Key Pressed: ARROW_LEFT');
+          await this.client.controlCursor(this.zone, 'left');
+          break;
+
+        case RemoteKey.ARROW_RIGHT:
+          this.platform.log.debug('Remote Key Pressed: ARROW_RIGHT');
+          await this.client.controlCursor(this.zone, 'right');
+          break;
+
+        case RemoteKey.SELECT:
+          this.platform.log.debug('Remote Key Pressed: SELECT');
+          await this.client.controlCursor(this.zone, 'select');
+          break;
+
+        case RemoteKey.BACK:
+          this.platform.log.debug('Remote Key Pressed: BACK');
+          await this.client.controlCursor(this.zone, 'return');
+          break;
+
+        case RemoteKey.EXIT:
+          this.platform.log.debug('Remote Key Pressed: EXIT');
+          await this.client.sendIrCode(remoteCodes.TOP_MENU);
+          break;
+
+        case RemoteKey.PLAY_PAUSE:
+          this.platform.log.debug('Remote Key Pressed: PLAY_PAUSE');
+          if (this.isPlaying) {
+            await this.client.sendIrCode(remoteCodes.PAUSE);
+          } else {
+            await this.client.sendIrCode(remoteCodes.PLAY);
+          }
+          this.isPlaying = !this.isPlaying;
+          break;
+
+        case RemoteKey.INFORMATION:
+          this.platform.log.debug('Remote Key Pressed: INFORMATION');
+          await this.client.sendIrCode(MainZoneRemoteCode.INPUT_FWD);
+          break;
+
+        default:
+          this.platform.log.debug(`Unhandled Remote Key Pressed: ${String(remoteKey)}`);
+          break;
       }
-
-      const setInputResponse = await fetch(
-        `${this.baseApiUrl}/${this.zone}/setInput?input=${this.state.inputs[inputIndex].id}`,
-      );
-      const responseJson = (await setInputResponse.json()) as BaseResponse;
-
-      if (responseJson.response_code !== 0) {
-        throw new Error('Failed to set zone input');
-      }
-
-      this.platform.log.info(`Set input: ${this.state.inputs[inputIndex].id}`);
-    } catch (error) {
-      this.platform.log.error((error as Error).message);
+    } catch (err) {
+      this.platform.log.error(`Failed to send remote key on ${this.zone}: ${(err as Error).message}`);
+      throw this.communicationFailure();
     }
   }
 }

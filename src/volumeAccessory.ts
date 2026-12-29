@@ -1,132 +1,93 @@
-import { Service, PlatformAccessory, CharacteristicValue } from 'homebridge';
-import fetch from 'node-fetch';
+import type { CharacteristicValue, PlatformAccessory, Service } from 'homebridge';
 
-import { YamahaAVRPlatform } from './platform.js';
-import { AccessoryContext, BaseResponse, Zone } from './types.js';
-import { getZoneStatus } from './utils/getZoneStatus.js';
+import type { YamahaAVRPlatform } from './platform.js';
+import type { AccessoryContext, ZoneId, ZoneStatus } from './types.js';
+import { toVolumePercent } from './utils/volume.js';
+import type { YamahaClient } from './yamahaClient.js';
 
 export class YamahaVolumeAccessory {
-  private baseApiUrl: AccessoryContext['device']['baseApiUrl'];
-  private service: Service;
+  private readonly service: Service;
 
   constructor(
     private readonly platform: YamahaAVRPlatform,
     private readonly accessory: PlatformAccessory<AccessoryContext>,
-    private readonly zone: Zone['id'],
+    private readonly zone: ZoneId,
+    private readonly client: YamahaClient,
   ) {
-    // set the AVR accessory information
+    const device = this.accessory.context.device;
     this.accessory
       .getService(this.platform.Service.AccessoryInformation)!
       .setCharacteristic(this.platform.Characteristic.Manufacturer, 'Yamaha')
-      .setCharacteristic(this.platform.Characteristic.Model, this.accessory.context.device.modelName)
-      .setCharacteristic(this.platform.Characteristic.SerialNumber, this.accessory.context.device.systemId)
-      .setCharacteristic(
-        this.platform.Characteristic.FirmwareRevision,
-        `${this.accessory.context.device.firmwareVersion}`,
-      );
+      .setCharacteristic(this.platform.Characteristic.Model, device.modelName)
+      .setCharacteristic(this.platform.Characteristic.SerialNumber, device.serialNumber || device.systemId)
+      .setCharacteristic(this.platform.Characteristic.FirmwareRevision, `${device.firmwareVersion}`);
 
-    this.service = this.accessory.addService(this.platform.Service.Fan);
+    this.service =
+      this.accessory.getService(this.platform.Service.Fan) ??
+      this.accessory.addService(this.platform.Service.Fan, this.accessory.displayName);
 
-    this.baseApiUrl = this.accessory.context.device.baseApiUrl;
-    this.init();
-
-    // regularly ping the AVR to keep power/input state syncronised
-    setInterval(this.updateState.bind(this), 5000);
-  }
-
-  async init() {
-    try {
-      await this.createService();
-    } catch (err) {
-      this.platform.log.error(err as string);
-    }
-  }
-
-  async createService() {
-    this.service.setCharacteristic(this.platform.Characteristic.On, true);
-
-    // Mute Get/Set
     this.service
       .getCharacteristic(this.platform.Characteristic.On)
-      .onSet(this.setMute.bind(this))
-      .onGet(this.getMute.bind(this));
+      .onGet(this.getMute.bind(this))
+      .onSet(this.setMute.bind(this));
 
-    // Volume Get/Set
     this.service
       .getCharacteristic(this.platform.Characteristic.RotationSpeed)
-      .onSet(this.setVolume.bind(this))
-      .onGet(this.getVolume.bind(this));
+      .onGet(this.getVolume.bind(this))
+      .onSet(this.setVolume.bind(this));
+
+    this.client.on('zoneStatus', (zone: ZoneId, status: ZoneStatus) => {
+      if (zone === this.zone) {
+        this.applyZoneStatus(status);
+      }
+    });
+
+    const cached = this.client.getCachedZoneStatus(this.zone);
+    if (cached) {
+      this.applyZoneStatus(cached);
+    }
   }
 
-  async updateState() {
-    const zoneStatus = await getZoneStatus(this.platform, this.accessory, this.zone);
-
-    if (!zoneStatus) {
-      return;
-    }
-
-    this.service.updateCharacteristic(this.platform.Characteristic.On, !zoneStatus.mute);
+  private applyZoneStatus(status: ZoneStatus): void {
+    this.service.updateCharacteristic(this.platform.Characteristic.On, !status.mute);
     this.service.updateCharacteristic(
       this.platform.Characteristic.RotationSpeed,
-      (zoneStatus.volume / zoneStatus.max_volume) * 100,
+      toVolumePercent(status.volume, status.max_volume),
     );
   }
 
-  async getMute(): Promise<CharacteristicValue> {
-    const zoneStatus = await getZoneStatus(this.platform, this.accessory, this.zone);
+  private communicationFailure(): Error {
+    return new this.platform.api.hap.HapStatusError(this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+  }
 
-    if (!zoneStatus) {
+  public getMute(): CharacteristicValue {
+    const status = this.client.getCachedZoneStatus(this.zone);
+    if (!status) {
       return false;
     }
-
-    return !zoneStatus.mute;
+    return !status.mute;
   }
 
-  async setMute(state: CharacteristicValue) {
+  public async setMute(state: CharacteristicValue): Promise<void> {
     try {
-      const setMuteResponse = await fetch(`${this.baseApiUrl}/${this.zone}/setMute?enable=${!state}`);
-
-      const responseJson = (await setMuteResponse.json()) as BaseResponse;
-
-      if (responseJson.response_code !== 0) {
-        throw new Error('Failed to set zone mute');
-      }
-    } catch (error) {
-      this.platform.log.error((error as Error).message);
+      await this.client.setMute(this.zone, !state);
+    } catch (err) {
+      this.platform.log.error(`Failed to set ${this.zone} mute: ${(err as Error).message}`);
+      throw this.communicationFailure();
     }
   }
 
-  async getVolume(): Promise<CharacteristicValue> {
-    const zoneStatus = await getZoneStatus(this.platform, this.accessory, this.zone);
-
-    if (!zoneStatus) {
-      return 50;
-    }
-
-    return (zoneStatus.volume / zoneStatus.max_volume) * 100;
+  public getVolume(): CharacteristicValue {
+    const status = this.client.getCachedZoneStatus(this.zone);
+    return toVolumePercent(status?.volume, status?.max_volume);
   }
 
-  async setVolume(state: CharacteristicValue) {
+  public async setVolume(state: CharacteristicValue): Promise<void> {
     try {
-      const zoneStatus = await getZoneStatus(this.platform, this.accessory, this.zone);
-
-      if (!zoneStatus) {
-        return;
-      }
-
-      const setVolumeResponse = await fetch(
-        `${this.baseApiUrl}/${this.zone}/setVolume?volume=${((Number(state) * zoneStatus.max_volume) / 100).toFixed(
-          0,
-        )}`,
-      );
-
-      const responseJson = (await setVolumeResponse.json()) as BaseResponse;
-
-      if (responseJson.response_code !== 0) {
-        throw new Error(`Failed to set zone volume`);
-      }
-    } catch (error) {
-      this.platform.log.error((error as Error).message);
+      await this.client.setVolumePercent(this.zone, Number(state));
+    } catch (err) {
+      this.platform.log.error(`Failed to set ${this.zone} volume: ${(err as Error).message}`);
+      throw this.communicationFailure();
     }
   }
 }
