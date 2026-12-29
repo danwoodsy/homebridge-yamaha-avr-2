@@ -1,7 +1,7 @@
 {
   "name": "homebridge-yamaha-avr-2",
   "displayName": "Yamaha AVR 2",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Homebridge v2+ plugin for Yamaha AV Receivers (MusicCast / YXC) with Power, Input, Volume, Remote Control, and real-time UDP events",
   "author": {
     "name": "Daniel Woods"
@@ -16,7 +16,7 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/danwoodsy/homebridge-yamaha-avr-2.git"
+    "url": "git+https://github.com/danwoodsy/homebridge-yamaha-avr-2.git"
   },
   "bugs": {
     "url": "https://github.com/danwoodsy/homebridge-yamaha-avr-2/issues"
