@@ -477,7 +477,11 @@ export class YamahaAVRAccessory {
 
         case RemoteKey.INFORMATION:
           this.platform.log.debug('Remote Key Pressed: INFORMATION');
-          await this.client.sendIrCode(MainZoneRemoteCode.INPUT_FWD);
+          if (this.zone === 'main') {
+            await this.client.sendIrCode(MainZoneRemoteCode.INPUT_FWD);
+          } else {
+            await this.cycleInput();
+          }
           break;
 
         default:
@@ -488,5 +492,19 @@ export class YamahaAVRAccessory {
       this.platform.log.error(`Failed to send remote key on ${this.zone}: ${(err as Error).message}`);
       throw this.communicationFailure();
     }
+  }
+
+  private async cycleInput(): Promise<void> {
+    if (this.inputs.length === 0) {
+      return;
+    }
+
+    const currentInput = this.client.getCachedZoneStatus(this.zone)?.input;
+    const currentIdx = this.inputs.findIndex((input) => input.id === currentInput);
+    const nextIdx = currentIdx >= 0 ? (currentIdx + 1) % this.inputs.length : 0;
+    const nextInput = this.inputs[nextIdx];
+
+    await this.client.setInput(this.zone, nextInput.id);
+    this.platform.log.debug(`Cycled ${this.zone} input to: ${nextInput.id}`);
   }
 }

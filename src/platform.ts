@@ -277,7 +277,7 @@ export class YamahaAVRPlatform implements DynamicPlatformPlugin {
     nameText: NameText,
     volumeStep: number,
   ): Promise<PlatformAccessory<AccessoryContext>> {
-    const baseKey = zone === 'main' ? `${device.systemId}_${device.ip}` : `${device.systemId}_${device.ip}_${zone}`;
+    const baseKey = zone === 'main' ? device.systemId : `${device.systemId}_${zone}`;
     const uuid = this.api.hap.uuid.generate(baseKey);
     const displayName = `${device.displayName} ${zone}`;
 
@@ -299,13 +299,15 @@ export class YamahaAVRPlatform implements DynamicPlatformPlugin {
     zone: ZoneId,
     client: YamahaClient,
   ): { accessory: PlatformAccessory<AccessoryContext>; isNew: boolean } {
-    const baseKey =
+    const baseKey = zone === 'main' ? `${device.systemId}_volume` : `${device.systemId}_volume_${zone}`;
+    const uuid = this.api.hap.uuid.generate(baseKey);
+    const legacyKey =
       zone === 'main'
         ? `${device.systemId}_${device.ip}_volume`
         : `${device.systemId}_${device.ip}_volume_${zone}`;
-    const uuid = this.api.hap.uuid.generate(baseKey);
+    const legacyUuid = this.api.hap.uuid.generate(legacyKey);
 
-    const existing = this.cachedAccessories.get(uuid);
+    const existing = this.cachedAccessories.get(uuid) ?? this.cachedAccessories.get(legacyUuid);
     const accessory =
       existing ??
       new this.api.platformAccessory<AccessoryContext>(`AVR Vol. ${zone}`, uuid, this.api.hap.Categories.FAN);
@@ -320,9 +322,10 @@ export class YamahaAVRPlatform implements DynamicPlatformPlugin {
     device: AccessoryContext['device'],
     client: YamahaClient,
   ): { accessory: PlatformAccessory<AccessoryContext>; isNew: boolean } {
-    const uuid = this.api.hap.uuid.generate(`${device.systemId}_${device.ip}_pureDirect`);
+    const uuid = this.api.hap.uuid.generate(`${device.systemId}_pureDirect`);
+    const legacyUuid = this.api.hap.uuid.generate(`${device.systemId}_${device.ip}_pureDirect`);
 
-    const existing = this.cachedAccessories.get(uuid);
+    const existing = this.cachedAccessories.get(uuid) ?? this.cachedAccessories.get(legacyUuid);
     const accessory =
       existing ??
       new this.api.platformAccessory<AccessoryContext>('AVR Pure Direct', uuid, this.api.hap.Categories.SWITCH);
