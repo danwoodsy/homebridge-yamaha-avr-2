@@ -440,8 +440,12 @@ describe('Accessories and Platform', () => {
       assert.ok(requests.includes(`/YamahaExtendedControl/v1/system/sendIrCode?code=${MainZoneRemoteCode.SKIP_FWD}`));
       assert.ok(requests.includes(`/YamahaExtendedControl/v1/system/sendIrCode?code=${Zone2RemoteCode.SKIP_FWD}`));
 
-      await avrZone2.setRemoteKey(mock.Characteristic.RemoteKey.INFORMATION);
+      // Main INFORMATION sends main zone IR INPUT_FWD; zone2 INFORMATION cycles zone2's own input via setInput.
+      await avrMain.setRemoteKey(mock.Characteristic.RemoteKey.INFORMATION);
       assert.ok(requests.includes(`/YamahaExtendedControl/v1/system/sendIrCode?code=${MainZoneRemoteCode.INPUT_FWD}`));
+
+      await avrZone2.setRemoteKey(mock.Characteristic.RemoteKey.INFORMATION);
+      assert.ok(requests.includes('/YamahaExtendedControl/v1/zone2/setInput?input=main_sync'));
     } finally {
       client.shutdown();
       platform.shutdown();
@@ -488,7 +492,7 @@ describe('Accessories and Platform', () => {
 
     const platform = new YamahaAVRPlatform(createMockLogger(), config, mock.api);
 
-    // Seed two duplicate cached accessories for AVR Vol. main, plus a stale Pure Direct accessory.
+    // Seed two duplicate legacy cached accessories for AVR Vol. main (with IP in UUID), plus a stale Pure Direct accessory.
     const volMainUuid = `uuid:${SAMPLE_DEVICE_INFO.system_id}_${ip}_volume`;
     const cachedVolMain1 = new MockPlatformAccessory('AVR Vol. main', volMainUuid);
     const cachedVolMain2 = new MockPlatformAccessory('AVR Vol. main', volMainUuid);
@@ -501,7 +505,7 @@ describe('Accessories and Platform', () => {
     try {
       await platform.discoverAVR();
 
-      // Reused AVR Vol. main; registered only new AVR Vol. zone2.
+      // Reused legacy AVR Vol. main; registered only new AVR Vol. zone2 with IP-free systemId UUID.
       assert.deepEqual(
         mock.updated.map((a) => a.displayName),
         ['AVR Vol. main'],
@@ -510,14 +514,19 @@ describe('Accessories and Platform', () => {
         mock.registered.map((a) => a.displayName),
         ['AVR Vol. zone2'],
       );
+      assert.equal(mock.registered[0].UUID, `uuid:${SAMPLE_DEVICE_INFO.system_id}_volume_zone2`);
 
       // Unregistered duplicate AVR Vol. main + stale AVR Pure Direct.
       assert.equal(mock.unregistered.length, 2);
       assert.ok(mock.unregistered.includes(cachedVolMain2));
       assert.ok(mock.unregistered.includes(stalePd));
 
-      // Published external accessories for main and zone2.
+      // Published external accessories for main and zone2 with IP-free systemId UUIDs.
       assert.equal(mock.external.length, 2);
+      assert.deepEqual(
+        mock.external.map((a) => a.UUID),
+        [`uuid:${SAMPLE_DEVICE_INFO.system_id}`, `uuid:${SAMPLE_DEVICE_INFO.system_id}_zone2`],
+      );
     } finally {
       platform.shutdown();
       server.closeAllConnections?.();
